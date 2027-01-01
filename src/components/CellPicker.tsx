@@ -1,10 +1,9 @@
 import type { Clinic, Position, ScheduleData, Shift, Staff, TaskType, Timetable } from '../lib/types';
 import { CLINIC_NAME, SHIFT_NAME, POSITION_NAME, TASK_TYPES, TASK_NAME, TASK_SHORT, TASK_COLOR } from '../lib/types';
 import { Popover } from './ui';
-import { employmentOn, isStaffActiveOn, isTrainingOn, lockOf, type Assignment } from '../lib/schedule';
+import { employmentOn, isLockedShift, isStaffActiveOn, isTrainingOn, lockLabel, lockOf, type Assignment } from '../lib/schedule';
 import { WEEKDAY_ZH, parseDateKey, weekdayOf } from '../lib/dates';
 import { sessionKey, sessionLabel } from '../lib/timetable';
-import { LOCK_NAME } from '../lib/types';
 
 interface Props {
   anchor: DOMRect;
@@ -75,12 +74,13 @@ export function CellPicker(p: Props) {
             <div class="group">{g.title}</div>
             {g.items.map((s) => {
               const lock = lockOf(p.data, p.date, s.id);
+              const lockedHere = isLockedShift(p.data, p.date, s.id, p.shift);
               const selected = p.current.includes(s.id);
               const elsewhere = sameShift.filter((a) => a.staffId === s.id && !(a.clinic === p.clinic && a.position === p.position));
-              const disabled = Boolean(lock) || (!selected && full);
+              const disabled = lockedHere || (!selected && full);
               const emp = employmentOn(s, p.date);
               const tags: string[] = [];
-              if (lock) tags.push(LOCK_NAME[lock]);
+              if (lock) tags.push(lockLabel(lock) + (lockedHere ? '' : '・本診可排'));
               if (emp === 'parttime') tags.push('兼職');
               if (isTrainingOn(s, p.date)) tags.push('訓練中');
               if (elsewhere.length) tags.push(`已在${elsewhere.map((a) => (a.clinic === p.clinic ? '' : CLINIC_NAME[a.clinic]) + POSITION_NAME[a.position]).join('、')}`);

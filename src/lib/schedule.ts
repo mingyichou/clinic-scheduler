@@ -1,5 +1,5 @@
-import type { Clinic, EmploymentType, Issue, LocalSchedule, LockType, Position, ScheduleData, Shift, Staff, TaskType } from './types';
-import { CLINICS, CLINIC_CHAR, CLINIC_NAME, SHIFTS, SHIFT_NAME, TASK_NAME, otherClinic } from './types';
+import type { Clinic, EmploymentType, Issue, LocalSchedule, LockType, LockValue, Position, ScheduleData, Shift, Staff, TaskType } from './types';
+import { CLINICS, CLINIC_CHAR, CLINIC_NAME, LOCK_NAME, SHIFTS, SHIFT_NAME, SHIFT_SHORT, TASK_NAME, otherClinic } from './types';
 import { LAYOUT } from './layout';
 import { monthDates, nowIso, parseDateKey, weekdayOf, WEEKDAY_ZH } from './dates';
 import type { AppSettings } from './settings';
@@ -66,13 +66,42 @@ export function isClosed(data: ScheduleData, date: string, clinic: Clinic, shift
 export function isFullyClosed(data: ScheduleData, date: string, clinic: Clinic): boolean {
   return closedShifts(data, date, clinic).length === SHIFTS.length;
 }
-export function lockOf(data: ScheduleData, date: string, staffId: string): LockType | null {
+// ---------- 鎖定（整天／半天） ----------
+/** 拆解鎖定值：shift 為 null ＝ 整天 */
+export function parseLock(v: LockValue): { type: LockType; shift: Shift | null } {
+  const i = v.indexOf(':');
+  if (i < 0) return { type: v as LockType, shift: null };
+  return { type: v.slice(0, i) as LockType, shift: v.slice(i + 1) as Shift };
+}
+export function makeLock(type: LockType, shift: Shift | null): LockValue {
+  return shift && type !== 'rest' ? (`${type}:${shift}` as LockValue) : type;
+}
+export function lockTypeOf(v: LockValue): LockType {
+  return parseLock(v).type;
+}
+/** 顯示文字：休息日／特休／特休(早)／請假(晚) */
+export function lockLabel(v: LockValue): string {
+  const { type, shift } = parseLock(v);
+  return LOCK_NAME[type] + (shift ? `(${SHIFT_SHORT[shift]})` : '');
+}
+export function lockOf(data: ScheduleData, date: string, staffId: string): LockValue | null {
   return data.locks[lockKey(date, staffId)] ?? null;
 }
-export function locksOn(data: ScheduleData, date: string): { staffId: string; lock: LockType }[] {
-  const out: { staffId: string; lock: LockType }[] = [];
+/** 該員在某日某診是否被鎖（整天鎖或剛好鎖到該診） */
+export function isLockedShift(data: ScheduleData, date: string, staffId: string, shift: Shift): boolean {
+  const v = lockOf(data, date, staffId);
+  if (!v) return false;
+  const { shift: s } = parseLock(v);
+  return s === null || s === shift;
+}
+export function locksOn(data: ScheduleData, date: string): { staffId: string; lock: LockValue; type: LockType; shift: Shift | null }[] {
+  const out: { staffId: string; lock: LockValue; type: LockType; shift: Shift | null }[] = [];
   const prefix = date + '|';
-  for (const k in data.locks) if (k.startsWith(prefix)) out.push({ staffId: k.slice(prefix.length), lock: data.locks[k] });
+  for (const k in data.locks) {
+    if (!k.startsWith(prefix)) continue;
+    const lock = data.locks[k];
+    out.push({ staffId: k.slice(prefix.length), lock, ...parseLock(lock) });
+  }
   return out;
 }
 
@@ -115,18 +144,20 @@ export function withCell(data: ScheduleData, key: string, staffIds: string[]): S
   return { ...data, cells };
 }
 
-/** 設定鎖定；設定時會把該員當日所有指派清掉 */
-export function withLock(data: ScheduleData, date: string, staffId: string, lock: LockType | null): ScheduleData {
+/** 設定鎖定；整天鎖會把該員當日所有指派清掉，半天鎖只清該診 */
+export function withLock(data: ScheduleData, date: string, staffId: string, lock: LockValue | null): ScheduleData {
   const locks = { ...data.locks };
   const lk = lockKey(date, staffId);
   if (lock) locks[lk] = lock;
   else delete locks[lk];
   let cells = data.cells;
   if (lock) {
+    const { shift } = parseLock(lock);
     cells = { ...cells };
     const prefix = date + '|';
     for (const k in cells) {
       if (!k.startsWith(prefix)) continue;
+      if (shift && parseCellKey(k).shift !== shift) continue;
       if (cells[k].includes(staffId)) {
         const rest = cells[k].filter((id) => id !== staffId);
         if (rest.length) cells[k] = rest;
@@ -221,11 +252,10 @@ export function autoNote(
   const leave: string[] = [];
   const twoEnds: string[] = [];
   const other = otherClinic(clinic);
-  for (const { staffId, lock } of locksOn(data, date)) {
+  for (const { staffId, lock, type } of locksOn(data, date)) {
     const s = staffById.get(staffId);
     if (!s || s.home_clinic !== clinic) continue;
-    if (lock === 'annual') leave.push(`${s.short_name}特休`);
-    else if (lock === 'leave') leave.push(`${s.short_name}請假`);
+    if (type === 'annual' || type === 'leave') leave.push(`${s.short_name}${lockLabel(lock)}`);
   }
   const todays = byDate.get(date) ?? [];
   const perStaff = new Map<string, Assignment[]>();
@@ -262,7 +292,9 @@ export interface PersonStats {
   saturdays: number;
   crossDays: number;
   restDays: number;
+  /** 特休（天數，半天＝0.5） */
   annual: number;
+  /** 請假（天數，半天＝0.5） */
   leave: number;
   workDays: number;
   homeSessions: number;
@@ -321,10 +353,11 @@ export function personStats(data: ScheduleData, dates: string[], staffById: Map<
     const [, staffId] = k.split('|');
     const st = out.get(staffId);
     if (!st) continue;
-    const lock = data.locks[k];
-    if (lock === 'rest') st.restDays++;
-    else if (lock === 'annual') st.annual++;
-    else st.leave++;
+    const { type, shift } = parseLock(data.locks[k]);
+    const amount = shift ? 0.5 : 1;
+    if (type === 'rest') st.restDays++;
+    else if (type === 'annual') st.annual += amount;
+    else st.leave += amount;
   }
   void dates;
   return out;
@@ -359,7 +392,7 @@ export function validate(data: ScheduleData, yearMonth: string, staffById: Map<s
       const s = staffById.get(id);
       const name = s?.short_name ?? '?';
       const lock = lockOf(data, date, id);
-      if (lock) issues.push({ severity: 'error', date, clinic, shift, staffId: id, message: `${fmt(date)} ${name} 為${lock === 'rest' ? '休息日' : lock === 'annual' ? '特休' : '請假'}卻有排班` });
+      if (lock && isLockedShift(data, date, id, shift)) issues.push({ severity: 'error', date, clinic, shift, staffId: id, message: `${fmt(date)} ${name} 為${lockLabel(lock)}卻有排班` });
       if (s && !isStaffActiveOn(s, date)) issues.push({ severity: 'warn', date, clinic, shift, staffId: id, message: `${fmt(date)} ${name} 尚未到職或已離職` });
       if (s && s.home_clinic !== clinic && !s.can_cross_clinic) issues.push({ severity: 'warn', date, clinic, shift, staffId: id, message: `${fmt(date)} ${name} 不可跨院卻排在${CLINIC_NAME[clinic]}` });
       if (s && s.job_type === 'supervisor') issues.push({ severity: 'info', date, clinic, shift, staffId: id, message: `${fmt(date)} 主管 ${name} 排入 ${CLINIC_NAME[clinic]}${SHIFT_NAME[shift]}` });
@@ -397,8 +430,11 @@ export function validate(data: ScheduleData, yearMonth: string, staffById: Map<s
       if (s) {
         const emp = employmentOn(s, date);
         const n = byShift.size;
+        // 半天特休／請假：當日只剩 1 班
+        const half = lockOf(data, date, id) ? parseLock(lockOf(data, date, id)!).shift !== null : false;
+        const expected = half ? 1 : 2;
         if (emp === 'parttime' && n > 1) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 兼職 ${name} 當日 ${n} 班（兼職每日 1 班）` });
-        if (emp === 'fulltime' && s.job_type !== 'supervisor' && n !== 2) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 正職 ${name} 當日 ${n} 班（應 2 班）` });
+        if (emp === 'fulltime' && s.job_type !== 'supervisor' && n !== expected) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 正職 ${name} 當日 ${n} 班（應 ${expected} 班${half ? '，因半天' + lockLabel(lockOf(data, date, id)!) : ''}）` });
       }
     }
   }
@@ -415,6 +451,12 @@ export function validate(data: ScheduleData, yearMonth: string, staffById: Map<s
       const emp = employmentOn(s, date);
       const lock = lockOf(data, date, id);
       const wd = weekdayOf(date);
+      if (lock && lockTypeOf(lock) === 'annual') {
+        const { shift: ls } = parseLock(lock);
+        const closedHere = ls ? isClosed(data, date, s.home_clinic, ls) : isFullyClosed(data, date, s.home_clinic);
+        if (closedHere) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} ${s.short_name} ${lockLabel(lock)}落在休診時段，不會扣特休` });
+        if (emp === 'parttime') issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 兼職 ${s.short_name} 設了特休（兼職特休另計，不入特休帳）` });
+      }
       if (lock === 'rest') {
         const wk = weekIndexOf(date);
         if (!restByWeek.has(wk)) restByWeek.set(wk, []);

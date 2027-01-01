@@ -189,6 +189,17 @@ export function SettingsPage() {
               </label>
             ))}
           </div>
+          <h3 class="small muted">特休換算（特休帳以小時記，顯示「X 天 Y 小時」）</h3>
+          <div class="field-row" style={{ maxWidth: 420 }}>
+            <label class="field">
+              <span>一天（整天特休）＝ 小時</span>
+              <input type="number" min={1} max={24} step={0.5} value={form.leave.hoursPerDay} onInput={(e) => set({ leave: { ...form.leave, hoursPerDay: Number(e.currentTarget.value) || 8 } })} />
+            </label>
+            <label class="field">
+              <span>半天（一個診）＝ 小時</span>
+              <input type="number" min={0.5} max={12} step={0.5} value={form.leave.halfDayHours} onInput={(e) => set({ leave: { ...form.leave, halfDayHours: Number(e.currentTarget.value) || 4 } })} />
+            </label>
+          </div>
           <h3 class="small muted">每週固定休診（建立新班表時自動套用）</h3>
           {CLINICS.map((c) => (
             <div key={c} class="checks" style={{ marginBottom: 6 }}>

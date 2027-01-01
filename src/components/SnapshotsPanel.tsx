@@ -3,7 +3,7 @@ import type { LocalSchedule, ScheduleData, Snapshot, Staff } from '../lib/types'
 import { fetchSnapshots, sync } from '../lib/sync';
 import { useStore } from '../lib/store';
 import { fmtDateTime, parseDateKey } from '../lib/dates';
-import { parseCellKey } from '../lib/schedule';
+import { lockLabel, parseCellKey } from '../lib/schedule';
 import { CLINIC_NAME, SHIFT_NAME, POSITION_NAME } from '../lib/types';
 import { Confirm } from './ui';
 
@@ -32,7 +32,7 @@ export function diffSummary(a: ScheduleData, b: ScheduleData, staffById: Map<str
     if (a.locks[k] !== b.locks[k]) {
       const [date, sid] = k.split('|');
       const { month, day } = parseDateKey(date);
-      out.push(`${month}/${day} ${staffById.get(sid)?.short_name ?? '?'} 鎖定：${a.locks[k] ?? '無'} → ${b.locks[k] ?? '無'}`);
+      out.push(`${month}/${day} ${staffById.get(sid)?.short_name ?? '?'} 鎖定：${a.locks[k] ? lockLabel(a.locks[k]) : '無'} → ${b.locks[k] ? lockLabel(b.locks[k]) : '無'}`);
     }
   }
   const ck = new Set([...Object.keys(a.closed), ...Object.keys(b.closed)]);

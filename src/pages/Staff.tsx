@@ -9,7 +9,10 @@ import { CLINIC_NAME, CLINICS, EMPLOYMENT_NAME, JOB_NAME } from '../lib/types';
 import { employmentOn } from '../lib/schedule';
 import { STAFF_COLORS } from '../lib/seed';
 import { downloadBundle, exportBundle, importBundle } from '../lib/transfer';
-import { annualLeaveDays, nowIso, todayKey } from '../lib/dates';
+import { nowIso, todayKey } from '../lib/dates';
+import { mergeSettings, SETTINGS_KEY } from '../lib/settings';
+import { buildLedger } from '../lib/leave';
+import { LeaveLedgerModal, LeaveSummary } from '../components/LeaveLedger';
 import { Confirm, Modal } from '../components/ui';
 
 function blankStaff(): Staff {
@@ -40,6 +43,12 @@ export function StaffPage() {
   const owner = isOwner(a.profile);
   const editor = isEditor(a.profile);
   const q = useLive(() => db.staff.toArray(), []);
+  // 特休帳：已發布班表（扣除來源）＋手動調整
+  const pubQ = useLive(() => db.schedules.filter((x) => x.is_published).toArray(), []);
+  const adjQ = useLive(() => db.leaveAdj.toArray(), []);
+  const settingsQ = useLive(async () => mergeSettings((await db.settings.get(SETTINGS_KEY))?.value), []);
+  const settings = settingsQ.data ?? mergeSettings(null);
+  const [ledgerFor, setLedgerFor] = useState<string | null>(null);
   const [edit, setEdit] = useState<Staff | null>(null);
   const [del, setDel] = useState<Staff | null>(null);
   const [showInactive, setShowInactive] = useState(false);
@@ -114,7 +123,7 @@ export function StaffPage() {
               <th>身分</th>
               <th>理想診數</th>
               <th>到職日</th>
-              <th>特休(今年度)</th>
+              <th>特休餘額</th>
               <th>跨院</th>
               <th>自動排班</th>
               <th />
@@ -123,6 +132,7 @@ export function StaffPage() {
           <tbody>
             {list.map((s) => {
               const emp = employmentOn(s, today);
+              const ledger = buildLedger(s, pubQ.data ?? [], adjQ.data ?? [], settings, today);
               return (
                 <tr key={s.id} style={!s.is_active ? { opacity: 0.5 } : undefined}>
                   <td>{s.color && <span class="swatch" style={{ background: s.color }} />}</td>
@@ -136,7 +146,14 @@ export function StaffPage() {
                   <td>{EMPLOYMENT_NAME[emp]}</td>
                   <td>{emp === 'parttime' ? (s.parttime_ideal_sessions ?? '—') : ''}</td>
                   <td>{s.hire_date ?? <span style={{ color: 'var(--warn)' }}>未填</span>}</td>
-                  <td>{emp === 'parttime' ? <span class="muted small">兼職另計</span> : s.hire_date ? `${annualLeaveDays(s.hire_date, today)} 日` : ''}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <LeaveSummary ledger={ledger} staff={s} settings={settings} />
+                    {editor && ledger && (
+                      <button class="btn btn-sm" style={{ marginLeft: 6 }} title="特休帳明細／強制設定剩餘" onClick={() => setLedgerFor(s.id)}>
+                        特休帳
+                      </button>
+                    )}
+                  </td>
                   <td>{s.can_cross_clinic ? '✔' : ''}</td>
                   <td>{s.auto_schedule ? '✔' : '手動'}</td>
                   <td class="row" style={{ flexWrap: 'nowrap' }}>
@@ -155,10 +172,15 @@ export function StaffPage() {
           </tbody>
         </table>
         <p class="muted small" style={{ marginTop: 10 }}>
-          顏色用於班表休息日標示；特休依到職日週年制自動計算（勞基法）。離職請填「離職日」而非刪除，班表歷史才查得到。
+          顏色用於班表休息日標示。特休帳：依到職日週年制自動給額度（勞基法），班表「發布」時扣除、撤回加回、到期自動歸零；按「特休帳」看明細或強制設定剩餘。離職請填「離職日」而非刪除，班表歷史才查得到。
         </p>
       </div>
       {edit && <StaffForm staff={edit} onClose={() => setEdit(null)} />}
+      {ledgerFor &&
+        (() => {
+          const st = (q.data ?? []).find((x) => x.id === ledgerFor);
+          return st ? <LeaveLedgerModal staff={st} schedules={pubQ.data ?? []} adjustments={adjQ.data ?? []} settings={settings} profile={a.profile} onClose={() => setLedgerFor(null)} /> : null;
+        })()}
       {importErrors && (
         <Modal title="匯入結果：部分資料未套用" onClose={() => setImportErrors(null)} width={560}>
           <ul class="small">

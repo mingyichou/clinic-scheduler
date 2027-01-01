@@ -74,22 +74,4 @@ export function nowIso(): string {
 export function cmpDate(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
-/** 週年制特休：到職日起算，依勞基法 §38 */
-export function annualLeaveDays(hireDate: string, onDate: string): number {
-  const h = parseDateKey(hireDate);
-  const o = parseDateKey(onDate);
-  let years = o.year - h.year;
-  const beforeAnniv = o.month < h.month || (o.month === h.month && o.day < h.day);
-  if (beforeAnniv) years -= 1;
-  if (years < 0) return 0;
-  if (years === 0) {
-    // 滿 6 個月未滿 1 年 → 3 日
-    const months = (o.year - h.year) * 12 + (o.month - h.month) - (o.day < h.day ? 1 : 0);
-    return months >= 6 ? 3 : 0;
-  }
-  if (years === 1) return 7;
-  if (years === 2) return 10;
-  if (years < 5) return 14;
-  if (years < 10) return 15;
-  return Math.min(30, 15 + (years - 9));
-}
+// 特休週年制的計算搬到 lib/leave.ts（leavePeriod / buildLedger）

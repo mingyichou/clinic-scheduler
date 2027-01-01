@@ -3,14 +3,15 @@ import { db } from '../lib/db';
 import { useLive, useLocalState } from '../lib/hooks';
 import { auth, canEditClinic, isEditor } from '../lib/auth';
 import { toast, useStore } from '../lib/store';
-import { sync, stashSchedule, commitSchedule, removeSchedule, publishSchedule, discardLocal, bump } from '../lib/sync';
-import type { Clinic, Issue, LocalSchedule, LockType, Position, ScheduleData, Shift, Staff, TaskType } from '../lib/types';
-import { CLINICS, CLINIC_NAME, SHIFTS, SHIFT_NAME, TASK_COLOR, TASK_NAME, TASK_SHORT, TASK_TYPES } from '../lib/types';
+import { sync, stashSchedule, commitSchedule, removeSchedule, publishSchedule, unpublishSchedule, discardLocal, bump } from '../lib/sync';
+import type { Clinic, Issue, LocalSchedule, LockValue, Position, ScheduleData, Shift, Staff, TaskType } from '../lib/types';
+import { CLINICS, CLINIC_NAME, SHIFTS, SHIFT_NAME, SHIFT_SHORT, TASK_COLOR, TASK_NAME, TASK_SHORT, TASK_TYPES } from '../lib/types';
+import { buildLedger, fmtHours, publishPreview, rocDate } from '../lib/leave';
 import { applyTaskDefaults, clearAllTasks } from '../lib/tasks';
 import { LAYOUT, clinicColumns } from '../lib/layout';
 import { monthDates, rocMonthLabel, addMonths, currentMonthKey, weekdayOf, WEEKDAY_ZH, parseDateKey, todayKey, nowStamp, fmtDateTime, parseMonthKey, toRoc } from '../lib/dates';
 import { mergeSettings, SETTINGS_KEY } from '../lib/settings';
-import { newSchedule, cellKey, withCell, withLock, withClosed, withNote, withTask, taskOf, clearDay, buildIndex, autoNote, noteText, closedShifts, isFullyClosed, locksOn, validate, personStats, employmentOn, applyWeeklyClosures } from '../lib/schedule';
+import { newSchedule, cellKey, withCell, withLock, withClosed, withNote, withTask, taskOf, clearDay, buildIndex, autoNote, noteText, closedShifts, isFullyClosed, locksOn, lockLabel, validate, personStats, employmentOn, applyWeeklyClosures } from '../lib/schedule';
 import { timetableFor } from '../lib/timetable';
 import { downloadBlob, writeBackupFile, getBackupDir } from '../lib/backup';
 
@@ -41,6 +42,9 @@ export function ScheduleEditor() {
   const settingsQ = useLive(async () => mergeSettings((await db.settings.get(SETTINGS_KEY))?.value), []);
   const ttQ = useLive(() => db.timetables.toArray(), []);
   const listQ = useLive(() => db.schedules.where('year_month').equals(month).toArray(), [month]);
+  // 特休帳：所有已發布班表（扣除來源）＋手動調整
+  const pubQ = useLive(() => db.schedules.filter((x) => x.is_published).toArray(), []);
+  const adjQ = useLive(() => db.leaveAdj.toArray(), []);
 
   const staff = useMemo(() => (staffQ.data ?? []).slice().sort((x, y) => x.home_clinic.localeCompare(y.home_clinic) || x.sort_order - y.sort_order), [staffQ.data]);
   const staffById = useMemo(() => new Map(staff.map((x) => [x.id, x])), [staff]);
@@ -62,8 +66,12 @@ export function ScheduleEditor() {
     setWork((prev) => {
       if (!prev || prev.id !== found.id) return found;
       if (!prev.dirty) return found;
-      if (found.base_rev !== prev.base_rev) return { ...prev, rev: found.rev, base_rev: found.base_rev, is_published: found.is_published };
-      return prev.is_published === found.is_published ? prev : { ...prev, is_published: found.is_published };
+      if (found.base_rev !== prev.base_rev) {
+        // 雲端（或本機示範）已收到存檔：內容沒再改過就視為乾淨，否則只更新版次資訊、保留未存修改
+        const same = !found.dirty && prev.name === found.name && JSON.stringify(prev.data) === JSON.stringify(found.data);
+        return same ? found : { ...prev, rev: found.rev, base_rev: found.base_rev, is_published: found.is_published, published_at: found.published_at };
+      }
+      return prev.is_published === found.is_published ? prev : { ...prev, is_published: found.is_published, published_at: found.published_at };
     });
   }, [list, currentId]);
 
@@ -74,7 +82,8 @@ export function ScheduleEditor() {
     return () => window.clearTimeout(t);
   }, [work]);
 
-  const update = (fn: (d: ScheduleData) => ScheduleData) => setWork((prev) => (prev ? { ...prev, data: fn(prev.data), dirty: true } : prev));
+  // 正式版（已發布）唯讀：任何修改都不吃
+  const update = (fn: (d: ScheduleData) => ScheduleData) => setWork((prev) => (prev && !prev.is_published ? { ...prev, data: fn(prev.data), dirty: true } : prev));
 
   const { byDate } = useMemo(() => buildIndex(work?.data ?? { cells: {}, locks: {}, closed: {}, notes: {} }), [work?.data]);
   const issues = useMemo<Issue[]>(() => (work ? validate(work.data, month, staffById, settings) : []), [work?.data, month, staffById, settings]);
@@ -99,12 +108,28 @@ export function ScheduleEditor() {
   const [picker, setPicker] = useState<PickerState | null>(null);
   const [dayMenu, setDayMenu] = useState<DayState | null>(null);
   const [hlDate, setHlDate] = useState<string | null>(null);
-  const [dlg, setDlg] = useState<null | { kind: 'new' | 'copy' | 'rename' } | { kind: 'delete' } | { kind: 'discard' } | { kind: 'tasks' } | { kind: 'clearTasks' }>(null);
+  const [dlg, setDlg] = useState<null | { kind: 'new' | 'copy' | 'rename' } | { kind: 'delete' } | { kind: 'discard' } | { kind: 'tasks' } | { kind: 'clearTasks' } | { kind: 'publish' } | { kind: 'unpublish' }>(null);
   const [taskLog, setTaskLog] = useState<string[] | null>(null);
 
   const clinicsShown: Clinic[] = view === 'both' ? CLINICS : [view];
-  const canEdit = (c: Clinic) => editor && canEditClinic(profile, c);
+  const published = Boolean(work?.is_published);
+  const canEdit = (c: Clinic) => editor && !published && canEditClinic(profile, c);
   const conflict = work ? s.conflicts[work.id] : undefined;
+  // 發布條件：已儲存且已上傳、同月沒有別的正式版、沒有雲端衝突
+  const otherPublished = work ? list.find((x) => x.is_published && x.id !== work.id) : undefined;
+  const canPublish = Boolean(work) && !published && work!.base_rev > 0 && !work!.dirty && !otherPublished && !conflict;
+  const publishHint = !work
+    ? ''
+    : work.base_rev === 0 || work.dirty
+      ? '請先儲存（離線時要等上傳完成）'
+      : otherPublished
+        ? `本月已有正式版「${otherPublished.name}」，請先撤回發布`
+        : conflict
+          ? '請先處理雲端衝突'
+          : '發布為正式版：員工看得到、此版鎖定唯讀、特休從餘額扣除';
+  // 我的特休餘額（帳號有對應人員時）
+  const myStaff = profile.staff_id ? staffById.get(profile.staff_id) : undefined;
+  const myLedger = useMemo(() => (myStaff ? buildLedger(myStaff, pubQ.data ?? [], adjQ.data ?? [], settings) : null), [myStaff, pubQ.data, adjQ.data, settings]);
 
   // Ctrl+S
   useEffect(() => {
@@ -217,20 +242,21 @@ export function ScheduleEditor() {
                 <button class="btn btn-sm" onClick={() => setDlg({ kind: 'copy' })} title="複製目前版本為新版本">
                   複製
                 </button>
-                <button class="btn btn-sm" onClick={() => setDlg({ kind: 'rename' })}>
+                <button class="btn btn-sm" disabled={published} onClick={() => setDlg({ kind: 'rename' })}>
                   重新命名
                 </button>
-                <button class="btn btn-sm" onClick={() => setDlg({ kind: 'delete' })}>
+                <button class="btn btn-sm" disabled={published} title={published ? '正式版要先撤回發布才能刪除' : undefined} onClick={() => setDlg({ kind: 'delete' })}>
                   刪除
                 </button>
-                <button
-                  class="btn btn-sm"
-                  disabled={work.is_published || work.base_rev === 0}
-                  title={work.base_rev === 0 ? '請先儲存' : '員工登入後看到的正式版'}
-                  onClick={() => void publishSchedule(work.id).then(() => toast('已設為正式版', 'ok'))}
-                >
-                  {work.is_published ? '★ 正式版' : '設為正式版'}
-                </button>
+                {published ? (
+                  <button class="btn btn-sm" title={`已發布${work.published_at ? ' ' + fmtDateTime(work.published_at) : ''}。撤回後才能修改，或改發布別的版本；已扣的特休會加回。`} onClick={() => setDlg({ kind: 'unpublish' })}>
+                    ★ 正式版 · 撤回發布
+                  </button>
+                ) : (
+                  <button class="btn btn-sm" disabled={!canPublish} title={publishHint} onClick={() => setDlg({ kind: 'publish' })}>
+                    發布
+                  </button>
+                )}
               </>
             )}
             <span class="sep" />
@@ -238,7 +264,7 @@ export function ScheduleEditor() {
               儲存{work?.dirty ? ' ●' : ''}
             </button>
             {work && (
-              <button class="btn" onClick={() => setDlg({ kind: 'tasks' })} title="依設定頁的任務診規則，把行政診／電話關懷／盤點排進行政格">
+              <button class="btn" disabled={published} onClick={() => setDlg({ kind: 'tasks' })} title="依設定頁的任務診規則，把行政診／電話關懷／盤點排進行政格">
                 套用任務診預設
               </button>
             )}
@@ -264,6 +290,17 @@ export function ScheduleEditor() {
         </div>
       </div>
 
+      {myLedger?.current && (
+        <div class="small muted" style={{ margin: '-4px 0 8px' }}>
+          我的特休餘額：<strong class={myLedger.current.balanceHours < 0 ? 'neg' : ''}>{fmtHours(myLedger.current.balanceHours, settings.leave.hoursPerDay)}</strong>（本期至 {rocDate(myLedger.current.period.to)}，已發布班表的特休已扣）
+        </div>
+      )}
+      {published && work && (
+        <div class="banner pub-banner small">
+          ★ 正式版{work.published_at ? `（${fmtDateTime(work.published_at)} 發布）` : ''}— 唯讀，員工看到的就是這一版，特休已從餘額扣除。
+          {editor ? ' 要修改請先「撤回發布」；或「複製」成新版本編輯，發布新版前也要先撤回這一版。' : ''}
+        </div>
+      )}
       {conflict && work && (
         <div class="banner banner-warn small">
           <span>
@@ -353,12 +390,12 @@ export function ScheduleEditor() {
                           <td class={`daycell ${wd === 0 ? 'sun' : ''} ${ci === 0 ? 'sticky-l' : ''}`} style={restFill} onClick={(e) => openDay(e, date)} title="點選：休診／鎖定／備註">
                             {WEEKDAY_ZH[wd]}
                           </td>
-                          <td class={`daycell ${ci === 0 ? 'sticky-l2' : ''}`} style={restFill} onClick={(e) => openDay(e, date)} title={clinicLocks.map((l) => `${l.staff!.short_name} ${l.lock === 'rest' ? '休息日' : l.lock === 'annual' ? '特休' : '請假'}`).join('\n')}>
+                          <td class={`daycell ${ci === 0 ? 'sticky-l2' : ''}`} style={restFill} onClick={(e) => openDay(e, date)} title={clinicLocks.map((l) => `${l.staff!.short_name} ${lockLabel(l.lock)}`).join('\n')}>
                             {day}
                             {clinicLocks.length > 0 && (
                               <div class="dots">
                                 {clinicLocks.map((l) => (
-                                  <i key={l.staffId} class={l.lock} style={{ background: l.staff!.color || '#BBBBBB' }} />
+                                  <i key={l.staffId} class={`${l.type} ${l.shift ? 'half' : ''}`} style={{ background: l.staff!.color || '#BBBBBB' }} />
                                 ))}
                               </div>
                             )}
@@ -467,7 +504,7 @@ export function ScheduleEditor() {
                   </div>
                 ))
               ))}
-            {tab === 'snapshots' && <SnapshotsPanel schedule={work} staffById={staffById} canEdit={editor} onRestore={(d) => update(() => d)} />}
+            {tab === 'snapshots' && <SnapshotsPanel schedule={work} staffById={staffById} canEdit={editor && !published} onRestore={(d) => update(() => d)} />}
           </div>
         </>
       )}
@@ -577,7 +614,7 @@ export function ScheduleEditor() {
           timetable={timetable}
           canEdit={canEdit}
           onClosed={(clinic, shifts) => update((d) => withClosed(d, dayMenu.date, clinic, shifts))}
-          onLock={(staffId, lock: LockType | null) => update((d) => withLock(d, dayMenu.date, staffId, lock))}
+          onLock={(staffId, lock: LockValue | null) => update((d) => withLock(d, dayMenu.date, staffId, lock))}
           onNote={(clinic, text) => update((d) => withNote(d, dayMenu.date, clinic, text))}
           onClear={(clinic) => update((d) => clearDay(d, dayMenu.date, clinic))}
           onClose={() => setDayMenu(null)}
@@ -619,6 +656,95 @@ export function ScheduleEditor() {
               setSelMap(rest);
               toast('已刪除', 'ok');
             });
+          }}
+        />
+      )}
+      {dlg?.kind === 'publish' &&
+        work &&
+        (() => {
+          const hpd = settings.leave.hoursPerDay;
+          const rows = publishPreview(work, staff, pubQ.data ?? [], adjQ.data ?? [], settings);
+          const negative = rows.some((r) => r.after !== null && r.after < 0);
+          return (
+            <Modal
+              title={`發布 ${rocMonthLabel(month)}「${work.name}」為正式版`}
+              onClose={() => setDlg(null)}
+              width={640}
+              footer={
+                <>
+                  <button class="btn" onClick={() => setDlg(null)}>
+                    取消
+                  </button>
+                  <button
+                    class="btn btn-primary"
+                    onClick={() => {
+                      setDlg(null);
+                      void publishSchedule(work.id).then(() => toast('已發布為正式版，特休已扣除', 'ok'));
+                    }}
+                  >
+                    確認發布
+                  </button>
+                </>
+              }
+            >
+              <ul class="small" style={{ margin: '0 0 8px 18px' }}>
+                <li>員工登入後看到的就是這一版。</li>
+                <li>此版鎖定為唯讀；要修改請先「撤回發布」。同月只能有一版正式版。</li>
+                <li>下列特休會從各人餘額扣除（撤回發布會自動加回）：</li>
+              </ul>
+              {rows.length === 0 ? (
+                <p class="small muted">本版沒有正職特休，不影響特休餘額。</p>
+              ) : (
+                <table class="list ledger small">
+                  <thead>
+                    <tr>
+                      <th>人員</th>
+                      <th>特休日期</th>
+                      <th class="num">扣除</th>
+                      <th>餘額變化</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r, i) => (
+                      <tr key={i}>
+                        <td>{r.staff.short_name}</td>
+                        <td>
+                          {r.deductions
+                            .map((d) => {
+                              const { month: m, day } = parseDateKey(d.date);
+                              return `${m}/${day}${d.shift ? `(${SHIFT_SHORT[d.shift]})` : ''}`;
+                            })
+                            .join('、')}
+                        </td>
+                        <td class="num minus">−{fmtHours(r.hours, hpd)}</td>
+                        <td>
+                          {r.before === null ? (
+                            <span class="muted">無額度可扣（未填到職日或未滿 6 個月）</span>
+                          ) : (
+                            <>
+                              {fmtHours(r.before, hpd)} → <strong class={r.after! < 0 ? 'neg' : ''}>{fmtHours(r.after!, hpd)}</strong>
+                              {r.period && <span class="muted">（本期至 {rocDate(r.period.to)}）</span>}
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {negative && <p class="small neg">有人餘額會變成負數。仍可發布，但建議先到「人員」頁的特休帳確認或調整。</p>}
+            </Modal>
+          );
+        })()}
+      {dlg?.kind === 'unpublish' && work && (
+        <Confirm
+          title="撤回發布"
+          okText="撤回發布"
+          text={`撤回後員工看不到 ${rocMonthLabel(month)} 的正式版，本版已扣的特休會自動加回餘額。\n版本回到可編輯；修改後可再發布，或改發布另一個版本。`}
+          onCancel={() => setDlg(null)}
+          onOk={() => {
+            setDlg(null);
+            void unpublishSchedule(work.id).then(() => toast('已撤回發布，特休已加回', 'ok'));
           }}
         />
       )}

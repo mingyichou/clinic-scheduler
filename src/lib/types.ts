@@ -93,12 +93,19 @@ export const TASK_COLOR: Record<TaskType, string> = {
 
 export type LockType = 'rest' | 'annual' | 'leave';
 export const LOCK_NAME: Record<LockType, string> = { rest: '休息日', annual: '特休', leave: '請假' };
+/** 可以只鎖半天（一個診）的鎖定類型 */
+export type PartialLockType = 'annual' | 'leave';
+/**
+ * 鎖定值：`'rest' | 'annual' | 'leave'` ＝ 整天；`'annual:AM'` 之類 ＝ 只鎖該診（半天特休／半天請假）。
+ * 半天＝一個診，特休以 settings.leave.halfDayHours 計。
+ */
+export type LockValue = LockType | `${PartialLockType}:${Shift}`;
 
 export interface ScheduleData {
   /** `${date}|${clinic}|${shift}|${position}` → staffIds（最多 2 人） */
   cells: Record<string, string[]>;
-  /** `${date}|${staffId}` → 鎖定類型 */
-  locks: Record<string, LockType>;
+  /** `${date}|${staffId}` → 鎖定（整天或半天，見 LockValue） */
+  locks: Record<string, LockValue>;
   /** `${date}|${clinic}` → 休診的診別 */
   closed: Record<string, Shift[]>;
   /** `${date}|${clinic}` → 手動備註（接在自動備註後） */
@@ -115,10 +122,32 @@ export interface Schedule {
   name: string; // 版本名：原 / 改 / 改2 …
   data: ScheduleData;
   rev: number;
+  /** 正式版（已發布）：員工看得到、版本唯讀、特休已從餘額扣除；同月最多一版 */
   is_published: boolean;
+  published_at?: string | null;
+  published_by?: string | null;
   created_at: string;
   updated_at: string;
   updated_by: string | null;
+}
+
+/**
+ * 特休帳手動調整（院長／主管「強制設定剩餘」）。餘額＝法定額度＋本期調整－已發布班表的特休時數，
+ * 所以調整只記差額（小時），並保留調整後餘額與原因供稽核。
+ */
+export interface LeaveAdjustment {
+  id: string;
+  staff_id: string;
+  /** 生效日（決定歸屬哪一個週年期） */
+  effective_date: string;
+  /** 差額（小時；正＝加、負＝減） */
+  hours: number;
+  /** 調整當下設定成的餘額（小時），純紀錄 */
+  result_hours: number | null;
+  reason: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
 }
 
 /** 本機才有的欄位 */

@@ -48,6 +48,8 @@ export interface AppSettings {
   footerTemplate: string;
   /** 任務診預設 */
   taskRules: Record<Clinic, TaskRule[]>;
+  /** 特休換算：一天幾小時、半天（一個診）幾小時 */
+  leave: { hoursPerDay: number; halfDayHours: number };
 }
 
 /**
@@ -90,6 +92,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   footerTemplate: '{parttime}(上班時間:8:30-12:00、2:00-5:30、6:00-9:30)',
   taskRules: DEFAULT_TASK_RULES,
+  // 1/2 院長定案：看診外要提早開診與收拾，一天上班 8 小時、半天 4 小時
+  leave: { hoursPerDay: 8, halfDayHours: 4 },
 };
 
 export const SETTINGS_KEY = 'app';
@@ -105,5 +109,6 @@ export function mergeSettings(partial: unknown): AppSettings {
     restDay: { ...DEFAULT_SETTINGS.restDay, ...(p.restDay ?? {}) },
     demand: { ...DEFAULT_SETTINGS.demand, ...(p.demand ?? {}) },
     taskRules: { ...structuredClone(DEFAULT_TASK_RULES), ...(p.taskRules ?? {}) },
+    leave: { ...DEFAULT_SETTINGS.leave, ...(p.leave ?? {}) },
   };
 }

@@ -1,8 +1,12 @@
 import { useState } from 'preact/hooks';
-import type { Clinic, LockType, ScheduleData, Shift, Staff, Timetable } from '../lib/types';
+import type { Clinic, LockValue, ScheduleData, Shift, Staff, Timetable } from '../lib/types';
 import { CLINICS, CLINIC_NAME, SHIFTS, SHIFT_NAME, SHIFT_SHORT } from '../lib/types';
 import { Popover } from './ui';
 import { closedShifts, employmentOn, isStaffActiveOn, lockOf } from '../lib/schedule';
+
+/** 下拉選項：值就是 LockValue（半天＝type:shift） */
+const HALF: { v: LockValue; label: string }[] = SHIFTS.flatMap((sh) => [{ v: `annual:${sh}` as LockValue, label: `特休(${SHIFT_SHORT[sh]})` }]);
+const HALF_LEAVE: { v: LockValue; label: string }[] = SHIFTS.map((sh) => ({ v: `leave:${sh}` as LockValue, label: `請假(${SHIFT_SHORT[sh]})` }));
 import { WEEKDAY_ZH, parseDateKey, weekdayOf } from '../lib/dates';
 import { sessionKey, sessionLabel } from '../lib/timetable';
 
@@ -15,7 +19,7 @@ interface Props {
   timetable: Timetable | null;
   canEdit: (c: Clinic) => boolean;
   onClosed: (clinic: Clinic, shifts: Shift[]) => void;
-  onLock: (staffId: string, lock: LockType | null) => void;
+  onLock: (staffId: string, lock: LockValue | null) => void;
   onNote: (clinic: Clinic, text: string) => void;
   onClear: (clinic: Clinic) => void;
   onClose: () => void;
@@ -84,14 +88,16 @@ export function DayMenu(p: Props) {
           );
         })}
       </div>
-      <div class="group">鎖定（休息日／特休／請假）— 設定後該員當日會從班表移除且不可選</div>
+      <div class="group">鎖定（休息日／特休／請假）— 整天鎖會把該員當日從班表移除；「(早/午/晚)」＝半天，只鎖那一診。特休於發布時扣餘額。</div>
       <div style={{ display: 'grid', gridTemplateColumns: p.clinics.length > 1 ? '1fr 1fr' : '1fr', gap: '2px 14px' }}>
         {active
-          .filter((s) => s.job_type !== 'supervisor')
+          .slice()
+          .sort((a, b) => Number(a.job_type === 'supervisor') - Number(b.job_type === 'supervisor'))
           .map((s) => {
             const lock = lockOf(p.data, p.date, s.id);
             const ro = !p.canEdit(s.home_clinic) && !anyEdit;
             const parttime = employmentOn(s, p.date) === 'parttime';
+            const supervisor = s.job_type === 'supervisor';
             return (
               <div key={s.id} class="lockrow">
                 <span class="swatch" style={{ background: s.color || 'transparent' }} />
@@ -100,15 +106,17 @@ export function DayMenu(p: Props) {
                   <span class="muted small">
                     {' '}
                     {CLINIC_NAME[s.home_clinic]}
-                    {parttime ? '・兼職' : ''}
+                    {parttime ? '・兼職' : supervisor ? '・主管' : ''}
                   </span>
                 </span>
-                <select disabled={ro} value={lock ?? ''} onChange={(e) => p.onLock(s.id, (e.currentTarget.value || null) as LockType | null)}>
+                <select disabled={ro} value={lock ?? ''} onChange={(e) => p.onLock(s.id, (e.currentTarget.value || null) as LockValue | null)}>
                   <option value="">—</option>
-                  {/* 兼職不排休息日；兼職特休另計，第二階段再開 */}
-                  {!parttime && <option value="rest">休息日</option>}
-                  {!parttime && <option value="annual">特休</option>}
-                  <option value="leave">請假</option>
+                  {/* 兼職不排休息日、特休另計；主管不排休息日 */}
+                  {!parttime && !supervisor && <option value="rest">休息日</option>}
+                  {!parttime && <option value="annual">特休（整天）</option>}
+                  {!parttime && HALF.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                  <option value="leave">請假（整天）</option>
+                  {HALF_LEAVE.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
                 </select>
               </div>
             );

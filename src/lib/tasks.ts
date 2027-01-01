@@ -3,7 +3,7 @@ import type { Clinic, ScheduleData, Shift, Staff, Timetable } from './types';
 import { CLINICS, CLINIC_NAME, SHIFTS, SHIFT_NAME, TASK_NAME } from './types';
 import type { AppSettings, TaskRule } from './settings';
 import { monthDates, parseDateKey, weekdayOf, WEEKDAY_ZH } from './dates';
-import { buildIndex, cellKey, isClosed, isStaffActiveOn, lockOf, type Assignment } from './schedule';
+import { buildIndex, cellKey, isClosed, isLockedShift, isStaffActiveOn, type Assignment } from './schedule';
 import { sessionKey } from './timetable';
 
 export interface ApplyResult {
@@ -136,13 +136,13 @@ export function applyTaskDefaults(
           // 可用性：在職、未鎖定、同診未排、當天不在他院、正職當天未滿 2 班
           const reasons: string[] = [];
           if (!isStaffActiveOn(person, slot.date)) reasons.push('不在職');
-          if (lockOf(data, slot.date, person.id)) reasons.push('休假');
+          if (isLockedShift(data, slot.date, person.id, slot.shift)) reasons.push('休假');
           if (busy(person.id, slot.date, slot.shift)) reasons.push('同診已有班');
           if (awayToday(person, slot.date, clinic)) reasons.push('當天在他院');
           if (!existing.includes(person.id) && shiftsToday(person.id, slot.date) >= 2) reasons.push('當天已 2 班');
           if (reasons.length) {
             // 換人試試（輪流名單）
-            const alt = people.find((p) => p.id !== person!.id && isStaffActiveOn(p, slot.date) && !lockOf(data, slot.date, p.id) && !busy(p.id, slot.date, slot.shift) && !awayToday(p, slot.date, clinic) && shiftsToday(p.id, slot.date) < 2);
+            const alt = people.find((p) => p.id !== person!.id && isStaffActiveOn(p, slot.date) && !isLockedShift(data, slot.date, p.id, slot.shift) && !busy(p.id, slot.date, slot.shift) && !awayToday(p, slot.date, clinic) && shiftsToday(p.id, slot.date) < 2);
             if (alt) {
               log.push(`${CLINIC_NAME[clinic]} ${TASK_NAME[rule.task]} ${fmt(slot.date)}${SHIFT_NAME[slot.shift]}：${person.short_name}${reasons.join('/')}，改排 ${alt.short_name}`);
               person = alt;

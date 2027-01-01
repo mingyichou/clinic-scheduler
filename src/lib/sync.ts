@@ -2,7 +2,7 @@ import { createStore, toast } from './store';
 import { db, deviceId, type OutboxItem } from './db';
 import { supabase, isNetworkError } from './supabase';
 import { auth } from './auth';
-import type { LocalSchedule, Profile, Schedule, SettingRow, Snapshot, Staff, Timetable } from './types';
+import type { LeaveAdjustment, LocalSchedule, Profile, Schedule, SettingRow, Snapshot, Staff, Timetable } from './types';
 import { nowIso } from './dates';
 import type { AppSettings } from './settings';
 import { SETTINGS_KEY } from './settings';
@@ -101,10 +101,24 @@ export async function pullAll(): Promise<void> {
   if (a.profile && (a.profile.role === 'owner' || a.profile.role === 'manager')) {
     profiles = await supabase.from('sch_profiles').select('*').then(unwrap<Profile>);
   }
+  // 特休帳調整：資料表由 002_leave.sql 建立；還沒跑 migration 時不要讓整個同步失敗
+  let adjustments: LeaveAdjustment[] | null = null;
+  {
+    const res = await supabase.from('sch_leave_adjustments').select('*');
+    if (res.error) warnLeaveTable(res.error.message);
+    else adjustments = ((res.data as LeaveAdjustment[]) ?? []).map((r) => ({ ...r, hours: Number(r.hours), result_hours: r.result_hours == null ? null : Number(r.result_hours) }));
+  }
 
   const pendingKeys = new Set((await db.outbox.toArray()).map((o) => `${o.table}|${o.key}`));
 
-  await db.transaction('rw', [db.staff, db.timetables, db.settings, db.schedules, db.profiles], async () => {
+  await db.transaction('rw', [db.staff, db.timetables, db.settings, db.schedules, db.profiles, db.leaveAdj], async () => {
+    if (adjustments) {
+      const serverAdjIds = new Set(adjustments.map((r) => r.id));
+      for (const r of adjustments) if (!pendingKeys.has(`sch_leave_adjustments|${r.id}`)) await db.leaveAdj.put(r);
+      for (const local of await db.leaveAdj.toArray()) {
+        if (!serverAdjIds.has(local.id) && !pendingKeys.has(`sch_leave_adjustments|${local.id}`)) await db.leaveAdj.delete(local.id);
+      }
+    }
     // staff：以伺服器為準，但本機仍有待送出的不覆蓋
     const serverStaffIds = new Set(staff.map((s) => s.id));
     for (const s of staff) if (!pendingKeys.has(`sch_staff|${s.id}`)) await db.staff.put(s);
@@ -135,13 +149,13 @@ export async function pullAll(): Promise<void> {
         if (local.dirty) {
           conflicts[srv.id] = { scheduleId: srv.id, serverRev: srv.rev, serverUpdatedAt: srv.updated_at };
           // 保留本機修改，但記住伺服器版本資訊（存檔時 base_rev 仍用舊值 → 伺服器端會回報 conflict）
-          await db.schedules.put({ ...local, is_published: srv.is_published });
+          await db.schedules.put({ ...local, is_published: srv.is_published, published_at: srv.published_at ?? null, published_by: srv.published_by ?? null });
         } else {
           await db.schedules.put({ ...srv, dirty: false, base_rev: srv.rev });
         }
       } else if (!local.dirty) {
         // 同版本：同步 is_published 等中繼資料
-        await db.schedules.put({ ...local, is_published: srv.is_published, name: srv.name });
+        await db.schedules.put({ ...local, is_published: srv.is_published, published_at: srv.published_at ?? null, published_by: srv.published_by ?? null, name: srv.name });
       }
     }
     for (const local of await db.schedules.toArray()) {
@@ -157,6 +171,14 @@ export async function pullAll(): Promise<void> {
 function unwrap<T>(res: { data: unknown; error: { message: string } | null }): T[] {
   if (res.error) throw new Error(res.error.message);
   return (res.data as T[]) ?? [];
+}
+
+let warnedLeaveTable = false;
+function warnLeaveTable(msg: string) {
+  if (warnedLeaveTable) return;
+  warnedLeaveTable = true;
+  console.warn('sch_leave_adjustments:', msg);
+  toast('特休帳資料表尚未建立：請在 Supabase SQL Editor 執行 supabase/migrations/002_leave.sql（其他功能不受影響）', 'warn', 10000);
 }
 
 // ---------- outbox ----------
@@ -198,8 +220,9 @@ async function flushOutbox(): Promise<void> {
 }
 
 function describe(item: OutboxItem): string {
-  const t: Record<string, string> = { sch_staff: '人員', sch_timetables: '門診時間表', sch_settings: '設定', sch_schedules: '班表' };
-  return `${t[item.table] ?? item.table} ${item.op}`;
+  const t: Record<string, string> = { sch_staff: '人員', sch_timetables: '門診時間表', sch_settings: '設定', sch_schedules: '班表', sch_leave_adjustments: '特休調整' };
+  const o: Record<string, string> = { upsert: '儲存', delete: '刪除', save_schedule: '儲存', delete_schedule: '刪除', publish_schedule: '發布', unpublish_schedule: '撤回發布' };
+  return `${t[item.table] ?? item.table} ${o[item.op] ?? item.op}`;
 }
 
 async function processItem(item: OutboxItem): Promise<void> {
@@ -252,6 +275,11 @@ async function processItem(item: OutboxItem): Promise<void> {
     }
     case 'publish_schedule': {
       const { error } = await sb.rpc('sch_publish_schedule', { p_id: item.key });
+      if (error) throw new Error(error.message);
+      return;
+    }
+    case 'unpublish_schedule': {
+      const { error } = await sb.rpc('sch_unpublish_schedule', { p_id: item.key });
       if (error) throw new Error(error.message);
       return;
     }
@@ -319,13 +347,42 @@ export async function removeSchedule(id: string): Promise<void> {
   if (local && local.base_rev > 0) await enqueue({ op: 'delete_schedule', table: 'sch_schedules', key: id, payload: null });
 }
 
+/**
+ * 發布＝設為正式版（員工看得到）＋鎖成唯讀＋特休從餘額扣除。
+ * 同月只能有一版正式版；已有的要先「撤回發布」（UI 與伺服器 RPC 都會擋）。
+ */
 export async function publishSchedule(id: string): Promise<void> {
   const local = await db.schedules.get(id);
   if (!local) return;
+  const me = auth.get().profile?.id ?? null;
   const siblings = await db.schedules.where('year_month').equals(local.year_month).toArray();
-  for (const s of siblings) await db.schedules.put({ ...s, is_published: s.id === id });
+  for (const s of siblings) {
+    const on = s.id === id;
+    await db.schedules.put({ ...s, is_published: on, published_at: on ? nowIso() : null, published_by: on ? me : null });
+  }
   bump();
   await enqueue({ op: 'publish_schedule', table: 'sch_schedules', key: id, payload: null });
+}
+
+/** 撤回發布：版本回到可編輯，已扣的特休自動加回（餘額是從已發布班表即時算的） */
+export async function unpublishSchedule(id: string): Promise<void> {
+  const local = await db.schedules.get(id);
+  if (!local) return;
+  await db.schedules.put({ ...local, is_published: false, published_at: null, published_by: null });
+  bump();
+  await enqueue({ op: 'unpublish_schedule', table: 'sch_schedules', key: id, payload: null });
+}
+
+// ---------- 特休帳手動調整 ----------
+export async function saveLeaveAdjustment(a: LeaveAdjustment): Promise<void> {
+  await db.leaveAdj.put(a);
+  bump();
+  await enqueue({ op: 'upsert', table: 'sch_leave_adjustments', key: a.id, payload: a });
+}
+export async function removeLeaveAdjustment(id: string): Promise<void> {
+  await db.leaveAdj.delete(id);
+  bump();
+  await enqueue({ op: 'delete', table: 'sch_leave_adjustments', key: id, payload: null });
 }
 
 export async function fetchSnapshots(scheduleId: string): Promise<Snapshot[]> {

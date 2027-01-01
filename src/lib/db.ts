@@ -1,10 +1,10 @@
 import Dexie, { type Table } from 'dexie';
-import type { LocalSchedule, Profile, SettingRow, Snapshot, Staff, Timetable } from './types';
+import type { LeaveAdjustment, LocalSchedule, Profile, SettingRow, Snapshot, Staff, Timetable } from './types';
 
 export interface OutboxItem {
   id?: number;
-  op: 'upsert' | 'delete' | 'save_schedule' | 'delete_schedule' | 'publish_schedule';
-  table: 'sch_staff' | 'sch_timetables' | 'sch_settings' | 'sch_schedules';
+  op: 'upsert' | 'delete' | 'save_schedule' | 'delete_schedule' | 'publish_schedule' | 'unpublish_schedule';
+  table: 'sch_staff' | 'sch_timetables' | 'sch_settings' | 'sch_schedules' | 'sch_leave_adjustments';
   key: string;
   payload: unknown;
   created_at: string;
@@ -26,6 +26,7 @@ class SchDB extends Dexie {
   settings!: Table<SettingRow, string>;
   outbox!: Table<OutboxItem, number>;
   meta!: Table<MetaRow, string>;
+  leaveAdj!: Table<LeaveAdjustment, string>;
 
   constructor() {
     super('clinic-scheduler');
@@ -38,6 +39,10 @@ class SchDB extends Dexie {
       settings: 'key',
       outbox: '++id, op, table, key',
       meta: 'key',
+    });
+    // v2：特休帳手動調整
+    this.version(2).stores({
+      leaveAdj: 'id, staff_id, effective_date',
     });
   }
 }
@@ -62,7 +67,7 @@ export function deviceId(): string {
 }
 
 export async function wipeLocalData(): Promise<void> {
-  await db.transaction('rw', [db.staff, db.profiles, db.timetables, db.schedules, db.snapshots, db.settings, db.outbox, db.meta], async () => {
+  await db.transaction('rw', [db.staff, db.profiles, db.timetables, db.schedules, db.snapshots, db.settings, db.outbox, db.meta, db.leaveAdj], async () => {
     await Promise.all([
       db.staff.clear(),
       db.profiles.clear(),
@@ -71,6 +76,7 @@ export async function wipeLocalData(): Promise<void> {
       db.snapshots.clear(),
       db.settings.clear(),
       db.outbox.clear(),
+      db.leaveAdj.clear(),
       db.meta.where('key').notEqual('backupDir').delete(),
     ]);
   });
