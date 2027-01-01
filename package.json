@@ -1,0 +1,32 @@
+{
+  "name": "clinic-scheduler",
+  "version": "0.1.0",
+  "description": "Zefeng/Zepei clinic assistant scheduler PWA",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bootstrap-owner": "node scripts/bootstrap-owner.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
+    "dexie": "^4.4.7",
+    "exceljs": "^4.4.0",
+    "preact": "^10.29.8"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-pwa": "^2.0.0"
+  },
+  "private": true
+}
