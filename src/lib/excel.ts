@@ -140,7 +140,7 @@ export async function buildScheduleWorkbook(schedule: Schedule, staffList: Staff
       const rests = locksOn(data, date)
         .filter((l) => l.lock === 'rest')
         .map((l) => staffById.get(l.staffId))
-        .filter((s): s is Staff => Boolean(s && s.home_clinic === clinic));
+        .filter((s): s is Staff => Boolean(s && s.home_clinic === clinic && s.color));
       if (rests.length === 1) {
         const fill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(rests[0].color) } };
         wc.fill = fill;
@@ -234,7 +234,7 @@ export async function buildScheduleWorkbook(schedule: Schedule, staffList: Staff
   lbl.font = { name: FONT, size: 10 };
   lbl.alignment = { horizontal: 'center', vertical: 'middle' };
   for (const clinic of CLINICS) {
-    for (const s of staffList.filter((x) => x.is_active && x.home_clinic === clinic && x.job_type !== 'supervisor')) {
+    for (const s of staffList.filter((x) => x.is_active && x.home_clinic === clinic && x.job_type !== 'supervisor' && x.color)) {
       const cell = ws.getCell(row, lc);
       cell.value = s.short_name;
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(s.color) } };

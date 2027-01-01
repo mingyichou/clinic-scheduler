@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import type { Clinic, LockType, ScheduleData, Shift, Staff, Timetable } from '../lib/types';
 import { CLINICS, CLINIC_NAME, SHIFTS, SHIFT_NAME, SHIFT_SHORT } from '../lib/types';
 import { Popover } from './ui';
-import { closedShifts, isStaffActiveOn, lockOf } from '../lib/schedule';
+import { closedShifts, employmentOn, isStaffActiveOn, lockOf } from '../lib/schedule';
 import { WEEKDAY_ZH, parseDateKey, weekdayOf } from '../lib/dates';
 import { sessionKey, sessionLabel } from '../lib/timetable';
 
@@ -91,17 +91,23 @@ export function DayMenu(p: Props) {
           .map((s) => {
             const lock = lockOf(p.data, p.date, s.id);
             const ro = !p.canEdit(s.home_clinic) && !anyEdit;
+            const parttime = employmentOn(s, p.date) === 'parttime';
             return (
               <div key={s.id} class="lockrow">
-                <span class="swatch" style={{ background: s.color }} />
+                <span class="swatch" style={{ background: s.color || 'transparent' }} />
                 <span>
                   {s.short_name}
-                  <span class="muted small"> {CLINIC_NAME[s.home_clinic]}</span>
+                  <span class="muted small">
+                    {' '}
+                    {CLINIC_NAME[s.home_clinic]}
+                    {parttime ? '・兼職' : ''}
+                  </span>
                 </span>
                 <select disabled={ro} value={lock ?? ''} onChange={(e) => p.onLock(s.id, (e.currentTarget.value || null) as LockType | null)}>
                   <option value="">—</option>
-                  <option value="rest">休息日</option>
-                  <option value="annual">特休</option>
+                  {/* 兼職不排休息日；兼職特休另計，第二階段再開 */}
+                  {!parttime && <option value="rest">休息日</option>}
+                  {!parttime && <option value="annual">特休</option>}
                   <option value="leave">請假</option>
                 </select>
               </div>

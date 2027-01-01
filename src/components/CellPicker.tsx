@@ -87,7 +87,7 @@ export function CellPicker(p: Props) {
               return (
                 <div key={s.id} class={`opt ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}`} onClick={() => !disabled && toggle(s.id)}>
                   <input type="checkbox" checked={selected} disabled={disabled} readOnly />
-                  <span class="swatch" style={{ background: s.color }} />
+                  <span class="swatch" style={{ background: s.color || 'transparent' }} />
                   <span>{s.short_name}</span>
                   <span class="tag">{tags.join(' · ')}</span>
                 </div>

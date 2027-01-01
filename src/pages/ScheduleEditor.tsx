@@ -345,7 +345,7 @@ export function ScheduleEditor() {
                       const manual = work.data.notes[`${date}|${clinic}`];
                       const clinicLocks = locks.map((l) => ({ ...l, staff: staffById.get(l.staffId) })).filter((l) => l.staff && l.staff.home_clinic === clinic);
                       const rests = clinicLocks.filter((l) => l.lock === 'rest');
-                      const restFill = rests.length === 1 ? { background: rests[0].staff!.color } : undefined;
+                      const restFill = rests.length === 1 && rests[0].staff!.color ? { background: rests[0].staff!.color } : undefined;
                       const parts = autoNote(work.data, byDate, date, clinic, staffById);
                       return (
                         <>
@@ -358,7 +358,7 @@ export function ScheduleEditor() {
                             {clinicLocks.length > 0 && (
                               <div class="dots">
                                 {clinicLocks.map((l) => (
-                                  <i key={l.staffId} class={l.lock} style={{ background: l.staff!.color }} />
+                                  <i key={l.staffId} class={l.lock} style={{ background: l.staff!.color || '#BBBBBB' }} />
                                 ))}
                               </div>
                             )}

@@ -44,7 +44,7 @@ export function StatsPanel(p: Props) {
                 return (
                   <tr key={s.id}>
                     <td>
-                      <span class="swatch" style={{ background: s.color, marginRight: 6 }} />
+                      <span class="swatch" style={{ background: s.color || 'transparent', marginRight: 6 }} />
                       {s.short_name}
                     </td>
                     <td class="muted small">{s.job_type === 'supervisor' ? '主管' : emp === 'parttime' ? `兼職 ${ideal ?? '?'}±${p.settings.parttimeFlex}` : '正職'}</td>

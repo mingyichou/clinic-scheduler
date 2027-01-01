@@ -50,7 +50,7 @@ export interface Staff {
   parttime_ideal_sessions: number | null;
   training_from: string | null;
   training_to: string | null;
-  color: string; // #RRGGBB，休息日標示
+  color: string; // #RRGGBB，休息日標示；'' = 無顏色（兼職不排休息日，預設空白）
   is_active: boolean;
   sort_order: number;
   note: string | null;

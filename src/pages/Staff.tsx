@@ -27,7 +27,7 @@ function blankStaff(): Staff {
     parttime_ideal_sessions: null,
     training_from: null,
     training_to: null,
-    color: STAFF_COLORS[9],
+    color: '',
     is_active: true,
     sort_order: 100,
     note: null,
@@ -125,9 +125,7 @@ export function StaffPage() {
               const emp = employmentOn(s, today);
               return (
                 <tr key={s.id} style={!s.is_active ? { opacity: 0.5 } : undefined}>
-                  <td>
-                    <span class="swatch" style={{ background: s.color }} />
-                  </td>
+                  <td>{s.color && <span class="swatch" style={{ background: s.color }} />}</td>
                   <td>
                     {s.name}
                     {s.leave_date && <span class="muted small">（{s.leave_date} 離職）</span>}
@@ -138,7 +136,7 @@ export function StaffPage() {
                   <td>{EMPLOYMENT_NAME[emp]}</td>
                   <td>{emp === 'parttime' ? (s.parttime_ideal_sessions ?? '—') : ''}</td>
                   <td>{s.hire_date ?? <span style={{ color: 'var(--warn)' }}>未填</span>}</td>
-                  <td>{s.hire_date ? `${annualLeaveDays(s.hire_date, today)} 日` : ''}</td>
+                  <td>{emp === 'parttime' ? <span class="muted small">兼職另計</span> : s.hire_date ? `${annualLeaveDays(s.hire_date, today)} 日` : ''}</td>
                   <td>{s.can_cross_clinic ? '✔' : ''}</td>
                   <td>{s.auto_schedule ? '✔' : '手動'}</td>
                   <td class="row" style={{ flexWrap: 'nowrap' }}>
@@ -206,7 +204,8 @@ function StaffForm(p: { staff: Staff; onClose: () => void }) {
       toast('兼職請填理想診數', 'warn');
       return;
     }
-    await saveStaff({ ...s, name: s.name.trim(), short_name: s.short_name.trim(), employment: emp });
+    // 兼職不排休息日，不保留顏色；轉正職時再選
+    await saveStaff({ ...s, name: s.name.trim(), short_name: s.short_name.trim(), employment: emp, color: latest === 'parttime' ? '' : s.color });
     toast('已儲存', 'ok');
     p.onClose();
   };
@@ -338,17 +337,27 @@ function StaffForm(p: { staff: Staff; onClose: () => void }) {
           <input type="number" value={s.sort_order} onInput={(e) => set({ sort_order: Number(e.currentTarget.value) })} />
         </label>
       </div>
-      <div class="field">
-        <span>休息日顏色</span>
-        <div class="row">
-          <div class="palette">
-            {STAFF_COLORS.map((c) => (
-              <button key={c} type="button" class={s.color.toUpperCase() === c ? 'sel' : ''} style={{ background: c }} onClick={() => set({ color: c })} />
-            ))}
-          </div>
-          <input type="color" value={s.color} onInput={(e) => set({ color: e.currentTarget.value.toUpperCase() })} />
+      {latest === 'parttime' ? (
+        <div class="field">
+          <span>休息日顏色</span>
+          <span class="muted small">兼職不排休息日，不需顏色（轉正職後再選）</span>
         </div>
-      </div>
+      ) : (
+        <div class="field">
+          <span>休息日顏色（正職建議選一個，班表休息日列會用此色標示）</span>
+          <div class="row">
+            <div class="palette">
+              <button type="button" class={s.color ? '' : 'sel'} style={{ background: '#fff', fontSize: 10 }} title="無顏色" onClick={() => set({ color: '' })}>
+                無
+              </button>
+              {STAFF_COLORS.map((c) => (
+                <button key={c} type="button" class={s.color.toUpperCase() === c ? 'sel' : ''} style={{ background: c }} onClick={() => set({ color: c })} />
+              ))}
+            </div>
+            <input type="color" value={s.color || '#FFFFFF'} onInput={(e) => set({ color: e.currentTarget.value.toUpperCase() })} />
+          </div>
+        </div>
+      )}
       <label class="field">
         <span>備註</span>
         <input value={s.note ?? ''} onInput={(e) => set({ note: e.currentTarget.value || null })} />
