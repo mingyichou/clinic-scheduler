@@ -405,6 +405,45 @@ table.list th {
   color: var(--muted);
   margin-left: auto;
 }
+/* 可上時段外的人：排最後、名字淡化、標籤橘字 */
+.opt.off > span:not(.tag) {
+  color: var(--muted);
+}
+.opt.off .tag {
+  color: var(--warn);
+}
+
+/* ---------- 可上時段勾選表（人員頁） ---------- */
+.avail-grid {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.avail-grid th,
+.avail-grid td {
+  border: 1px solid var(--line);
+  padding: 3px 10px;
+  text-align: center;
+}
+.avail-grid th {
+  background: #f3f1fb;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.avail-grid td.wd {
+  cursor: pointer;
+  user-select: none;
+  background: #fafafa;
+}
+.avail-grid td.slot {
+  cursor: pointer;
+}
+.avail-grid td.slot.on {
+  background: #e6f4ea;
+}
+.avail-grid input[type='checkbox'] {
+  pointer-events: none;
+}
 
 /* ---------- login ---------- */
 .login-wrap {

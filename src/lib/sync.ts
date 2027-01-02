@@ -97,6 +97,8 @@ export async function pullAll(): Promise<void> {
     supabase.from('sch_settings').select('*').then(unwrap<SettingRow>),
     supabase.from('sch_schedules').select('*').then(unwrap<Schedule>),
   ]);
+  // 003_availability.sql 未跑時伺服器列沒有 availability 欄位：前端視為全部可上，提醒一次
+  if (staff.length && !('availability' in staff[0])) warnAvailabilityColumn('column missing in pulled rows');
   let profiles: Profile[] = [];
   if (a.profile && (a.profile.role === 'owner' || a.profile.role === 'manager')) {
     profiles = await supabase.from('sch_profiles').select('*').then(unwrap<Profile>);
@@ -180,6 +182,13 @@ function warnLeaveTable(msg: string) {
   console.warn('sch_leave_adjustments:', msg);
   toast('特休帳資料表尚未建立：請在 Supabase SQL Editor 執行 supabase/migrations/002_leave.sql（其他功能不受影響）', 'warn', 10000);
 }
+let warnedAvailability = false;
+function warnAvailabilityColumn(msg: string) {
+  if (warnedAvailability) return;
+  warnedAvailability = true;
+  console.warn('sch_staff.availability:', msg);
+  toast('人員「可上時段」欄位尚未建立：請在 Supabase SQL Editor 執行 supabase/migrations/003_availability.sql（未執行前，可上時段只存在這台電腦）', 'warn', 10000);
+}
 
 // ---------- outbox ----------
 export async function enqueue(item: Omit<OutboxItem, 'id' | 'created_at' | 'attempts'>): Promise<void> {
@@ -229,7 +238,14 @@ async function processItem(item: OutboxItem): Promise<void> {
   const sb = supabase!;
   switch (item.op) {
     case 'upsert': {
-      const { error } = await sb.from(item.table).upsert(item.payload as Record<string, unknown>);
+      const payload = item.payload as Record<string, unknown>;
+      let { error } = await sb.from(item.table).upsert(payload);
+      // 003 migration 未跑：sch_staff 沒有 availability 欄位 → 先不送這個欄位，其他資料照存
+      if (error && item.table === 'sch_staff' && 'availability' in payload && /availability/i.test(error.message)) {
+        warnAvailabilityColumn(error.message);
+        const { availability: _a, ...rest } = payload;
+        ({ error } = await sb.from(item.table).upsert(rest));
+      }
       if (error) throw new Error(error.message);
       return;
     }

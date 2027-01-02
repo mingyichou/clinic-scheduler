@@ -3,6 +3,7 @@ import { CLINICS, CLINIC_CHAR, CLINIC_NAME, LOCK_NAME, SHIFTS, SHIFT_NAME, SHIFT
 import { LAYOUT } from './layout';
 import { monthDates, nowIso, parseDateKey, weekdayOf, WEEKDAY_ZH } from './dates';
 import type { AppSettings } from './settings';
+import { availabilitySummary, isAllowedOn, maxPerDayFor } from './availability';
 
 // ---------- key helpers ----------
 export function cellKey(date: string, clinic: Clinic, shift: Shift, position: Position): string {
@@ -430,11 +431,16 @@ export function validate(data: ScheduleData, yearMonth: string, staffById: Map<s
       if (s) {
         const emp = employmentOn(s, date);
         const n = byShift.size;
+        const maxN = maxPerDayFor(s, emp);
         // 半天特休／請假：當日只剩 1 班
         const half = lockOf(data, date, id) ? parseLock(lockOf(data, date, id)!).shift !== null : false;
-        const expected = half ? 1 : 2;
-        if (emp === 'parttime' && n > 1) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 兼職 ${name} 當日 ${n} 班（兼職每日 1 班）` });
+        const expected = half ? 1 : Math.min(2, maxN);
+        if (emp === 'parttime' && n > maxN) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 兼職 ${name} 當日 ${n} 班（每日最多 ${maxN} 班）` });
         if (emp === 'fulltime' && s.job_type !== 'supervisor' && n !== expected) issues.push({ severity: 'warn', date, staffId: id, message: `${fmt(date)} 正職 ${name} 當日 ${n} 班（應 ${expected} 班${half ? '，因半天' + lockLabel(lockOf(data, date, id)!) : ''}）` });
+        // 可上時段（常規限制）：排到時段外只警示，臨時支援仍可排
+        for (const shift of byShift.keys()) {
+          if (!isAllowedOn(s, date, shift)) issues.push({ severity: 'warn', date, shift, staffId: id, message: `${fmt(date)} ${name} ${SHIFT_NAME[shift]} 不在可上時段（限：${availabilitySummary(s)}）` });
+        }
       }
     }
   }

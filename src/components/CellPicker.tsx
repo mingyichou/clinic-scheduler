@@ -4,6 +4,7 @@ import { Popover } from './ui';
 import { employmentOn, isLockedShift, isStaffActiveOn, isTrainingOn, lockLabel, lockOf, type Assignment } from '../lib/schedule';
 import { WEEKDAY_ZH, parseDateKey, weekdayOf } from '../lib/dates';
 import { sessionKey, sessionLabel } from '../lib/timetable';
+import { availabilitySummary, isAllowedOn, maxPerDayFor } from '../lib/availability';
 
 interface Props {
   anchor: DOMRect;
@@ -32,12 +33,15 @@ export function CellPicker(p: Props) {
   const headcount = new Set(sameShift.filter((a) => a.clinic === p.clinic).map((a) => a.staffId)).size;
 
   const active = p.staff.filter((s) => isStaffActiveOn(s, p.date));
+  // 可上時段外的人仍可選（臨時支援），但排到該組最後並標「時段外」
+  const offHours = (s: Staff) => !isAllowedOn(s, p.date, p.shift);
+  const byAvail = (items: Staff[]) => [...items.filter((s) => !offHours(s)), ...items.filter(offHours)];
   const groups: { title: string; items: Staff[] }[] = [
     { title: `${CLINIC_NAME[p.clinic]}人員`, items: active.filter((s) => s.home_clinic === p.clinic && s.auto_schedule && s.job_type !== 'supervisor') },
     { title: '可跨院支援', items: active.filter((s) => s.home_clinic !== p.clinic && s.can_cross_clinic && s.auto_schedule && s.job_type !== 'supervisor') },
     { title: '主管／不自動排班', items: active.filter((s) => s.job_type === 'supervisor' || !s.auto_schedule) },
     { title: '其他（不可跨院）', items: active.filter((s) => s.home_clinic !== p.clinic && !s.can_cross_clinic && s.auto_schedule && s.job_type !== 'supervisor') },
-  ];
+  ].map((g) => ({ ...g, items: byAvail(g.items) }));
   const full = p.current.length >= 2;
 
   const toggle = (id: string) => {
@@ -79,13 +83,24 @@ export function CellPicker(p: Props) {
               const elsewhere = sameShift.filter((a) => a.staffId === s.id && !(a.clinic === p.clinic && a.position === p.position));
               const disabled = lockedHere || (!selected && full);
               const emp = employmentOn(s, p.date);
+              const off = offHours(s);
+              // 今日已上幾診（不含本診）；達每日上限就提示
+              const todayShifts = new Set(todays.filter((a) => a.staffId === s.id).map((a) => a.shift));
+              const maxN = maxPerDayFor(s, emp);
               const tags: string[] = [];
               if (lock) tags.push(lockLabel(lock) + (lockedHere ? '' : '・本診可排'));
+              if (off) tags.push('時段外');
+              if (!todayShifts.has(p.shift) && todayShifts.size >= maxN) tags.push(`今日已 ${todayShifts.size} 診`);
               if (emp === 'parttime') tags.push('兼職');
               if (isTrainingOn(s, p.date)) tags.push('訓練中');
               if (elsewhere.length) tags.push(`已在${elsewhere.map((a) => (a.clinic === p.clinic ? '' : CLINIC_NAME[a.clinic]) + POSITION_NAME[a.position]).join('、')}`);
               return (
-                <div key={s.id} class={`opt ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}`} onClick={() => !disabled && toggle(s.id)}>
+                <div
+                  key={s.id}
+                  class={`opt ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''} ${off ? 'off' : ''}`}
+                  title={off ? `可上時段：${availabilitySummary(s)}（仍可選，排班引擎不會自動排）` : undefined}
+                  onClick={() => !disabled && toggle(s.id)}
+                >
                   <input type="checkbox" checked={selected} disabled={disabled} readOnly />
                   <span class="swatch" style={{ background: s.color || 'transparent' }} />
                   <span>{s.short_name}</span>

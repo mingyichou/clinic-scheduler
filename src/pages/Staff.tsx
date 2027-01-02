@@ -4,12 +4,13 @@ import { useLive } from '../lib/hooks';
 import { auth, isEditor, isOwner } from '../lib/auth';
 import { toast, useStore } from '../lib/store';
 import { saveStaff, removeStaff } from '../lib/sync';
-import type { Clinic, EmploymentType, JobType, Staff } from '../lib/types';
-import { CLINIC_NAME, CLINICS, EMPLOYMENT_NAME, JOB_NAME } from '../lib/types';
+import type { Availability, Clinic, EmploymentType, JobType, Staff } from '../lib/types';
+import { CLINIC_NAME, CLINICS, EMPLOYMENT_NAME, JOB_NAME, SHIFTS, SHIFT_SHORT } from '../lib/types';
 import { employmentOn } from '../lib/schedule';
 import { STAFF_COLORS } from '../lib/seed';
 import { downloadBundle, exportBundle, importBundle } from '../lib/transfer';
-import { nowIso, todayKey } from '../lib/dates';
+import { nowIso, todayKey, WEEKDAY_ZH } from '../lib/dates';
+import { availabilityLine, availabilityOf, availabilitySummary, defaultAvailability, isAllowedSlot, isRestricted, maxPerDayFor, normalizeAvailability, setSlots, slotKey, toggleSlot, WEEKDAY_ORDER } from '../lib/availability';
 import { mergeSettings, SETTINGS_KEY } from '../lib/settings';
 import { buildLedger } from '../lib/leave';
 import { LeaveLedgerModal, LeaveSummary } from '../components/LeaveLedger';
@@ -31,6 +32,7 @@ function blankStaff(): Staff {
     training_from: null,
     training_to: null,
     color: '',
+    availability: defaultAvailability(),
     is_active: true,
     sort_order: 100,
     note: null,
@@ -122,6 +124,7 @@ export function StaffPage() {
               <th>職類</th>
               <th>身分</th>
               <th>理想診數</th>
+              <th>可上時段</th>
               <th>到職日</th>
               <th>特休餘額</th>
               <th>跨院</th>
@@ -145,6 +148,9 @@ export function StaffPage() {
                   <td>{JOB_NAME[s.job_type]}</td>
                   <td>{EMPLOYMENT_NAME[emp]}</td>
                   <td>{emp === 'parttime' ? (s.parttime_ideal_sessions ?? '—') : ''}</td>
+                  <td class="small" style={{ whiteSpace: 'nowrap' }} title={availabilityOf(s).note || undefined}>
+                    {isRestricted(s) || emp === 'parttime' || availabilityOf(s).max_per_day !== null ? availabilityLine(s, emp) : ''}
+                  </td>
                   <td>{s.hire_date ?? <span style={{ color: 'var(--warn)' }}>未填</span>}</td>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     <LeaveSummary ledger={ledger} staff={s} settings={settings} />
@@ -212,6 +218,19 @@ function StaffForm(p: { staff: Staff; onClose: () => void }) {
   const set = (patch: Partial<Staff>) => setS({ ...s, ...patch });
   const emp = [...s.employment].sort((a, b) => a.from.localeCompare(b.from));
   const latest = emp[emp.length - 1]?.type ?? 'fulltime';
+  // 可上時段（常規限制）
+  const av = availabilityOf(s);
+  const setAv = (a: Availability) => set({ availability: normalizeAvailability(a) });
+  const toggleRow = (wd: number) => {
+    const keys = SHIFTS.map((sh) => slotKey(wd, sh));
+    const allOn = SHIFTS.every((sh) => isAllowedSlot(s, wd, sh));
+    setAv(setSlots(av, keys, !allOn));
+  };
+  const toggleCol = (sh: (typeof SHIFTS)[number]) => {
+    const keys = WEEKDAY_ORDER.map((wd) => slotKey(wd, sh));
+    const allOn = WEEKDAY_ORDER.every((wd) => isAllowedSlot(s, wd, sh));
+    setAv(setSlots(av, keys, !allOn));
+  };
 
   const save = async () => {
     if (!s.name.trim() || !s.short_name.trim()) {
@@ -227,7 +246,7 @@ function StaffForm(p: { staff: Staff; onClose: () => void }) {
       return;
     }
     // 兼職不排休息日，不保留顏色；轉正職時再選
-    await saveStaff({ ...s, name: s.name.trim(), short_name: s.short_name.trim(), employment: emp, color: latest === 'parttime' ? '' : s.color });
+    await saveStaff({ ...s, name: s.name.trim(), short_name: s.short_name.trim(), employment: emp, color: latest === 'parttime' ? '' : s.color, availability: normalizeAvailability(av) });
     toast('已儲存', 'ok');
     p.onClose();
   };
@@ -332,6 +351,73 @@ function StaffForm(p: { staff: Staff; onClose: () => void }) {
             <input type="number" min={1} max={40} value={s.parttime_ideal_sessions ?? ''} onInput={(e) => set({ parttime_ideal_sessions: e.currentTarget.value ? Number(e.currentTarget.value) : null })} />
           </label>
         )}
+      </div>
+
+      <div class="card" style={{ padding: '8px 10px', marginTop: 8 }}>
+        <div class="row" style={{ marginBottom: 6 }}>
+          <strong class="small">可上時段（常規限制）</strong>
+          <span class="muted small">
+            — 目前：{availabilitySummary(s)} · 每日最多 {maxPerDayFor(s, latest)} 診
+          </span>
+          <span class="grow" />
+          <button class="btn btn-sm" onClick={() => setAv({ ...av, allowed: null })} title="取消所有限制">
+            全部可上
+          </button>
+          <button class="btn btn-sm" onClick={() => setAv({ ...av, allowed: [] })} title="先清空，再勾選可上的格子">
+            全部清除
+          </button>
+        </div>
+        <div class="row" style={{ alignItems: 'flex-start', gap: 16 }}>
+          <table class="avail-grid">
+            <thead>
+              <tr>
+                <th style={{ cursor: 'default' }} />
+                {SHIFTS.map((sh) => (
+                  <th key={sh} title="點一下切換整欄" onClick={() => toggleCol(sh)}>
+                    {SHIFT_SHORT[sh]}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {WEEKDAY_ORDER.map((wd) => (
+                <tr key={wd}>
+                  <td class="wd" title="點一下切換整列" onClick={() => toggleRow(wd)}>
+                    {WEEKDAY_ZH[wd]}
+                  </td>
+                  {SHIFTS.map((sh) => {
+                    const on = isAllowedSlot(s, wd, sh);
+                    return (
+                      <td key={sh} class={`slot ${on ? 'on' : ''}`} onClick={() => setAv(toggleSlot(av, wd, sh))}>
+                        <input type="checkbox" checked={on} readOnly />
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <label class="field">
+              <span>每日最多幾診（留空＝依身分：兼職 1、正職 2）</span>
+              <input
+                type="number"
+                min={1}
+                max={3}
+                value={av.max_per_day ?? ''}
+                placeholder={latest === 'parttime' ? '1' : '2'}
+                onInput={(e) => setAv({ ...av, max_per_day: e.currentTarget.value ? Number(e.currentTarget.value) : null })}
+              />
+            </label>
+            <label class="field">
+              <span>說明（給排班的人看，例：只上晚診與週六，一天一診）</span>
+              <textarea rows={3} value={av.note} onInput={(e) => setAv({ ...av, note: e.currentTarget.value })} />
+            </label>
+            <p class="muted small" style={{ margin: 0 }}>
+              排到時段外時：檢核面板出現黃色警示、選人下拉排在最後並標「時段外」，仍可手動選（臨時支援）；之後的自動排班不會排進去。
+            </p>
+          </div>
+        </div>
       </div>
 
       <div class="checks" style={{ margin: '8px 0' }}>

@@ -36,6 +36,16 @@ export interface EmploymentPeriod {
   from: string; // YYYY-MM-DD（含）
 }
 
+/** 可上時段（常規限制）；運算一律經 lib/availability.ts 的 availabilityOf() */
+export interface Availability {
+  /** 可上的時段 `${weekday}|${shift}`（weekday 0=日…6=六）；null＝全部可上 */
+  allowed: string[] | null;
+  /** 每日最多幾診；null＝依身分（兼職 1、正職 2） */
+  max_per_day: number | null;
+  /** 文字說明（給排班的人看） */
+  note: string;
+}
+
 export interface Staff {
   id: string;
   name: string;
@@ -51,6 +61,7 @@ export interface Staff {
   training_from: string | null;
   training_to: string | null;
   color: string; // #RRGGBB，休息日標示；'' = 無顏色（兼職不排休息日，預設空白）
+  availability: Availability; // 可上時段（003 migration 前的舊列可能沒有，讀取請用 availabilityOf()）
   is_active: boolean;
   sort_order: number;
   note: string | null;
